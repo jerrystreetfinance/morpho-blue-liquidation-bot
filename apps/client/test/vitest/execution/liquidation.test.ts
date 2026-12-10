@@ -517,7 +517,7 @@ describe("profitability checks skipped when no pricers", () => {
   });
 
   encoderTest.sequential(
-    "should execute liquidation without pricers (profitability check disabled)",
+    "should execute liquidation without pricers (gas-vs-profit check disabled, positive profit still required)",
     async ({ encoder }) => {
       const { client } = encoder;
       const collateralAmount = parseUnits("0.1", 8);
@@ -568,7 +568,7 @@ describe("profitability checks skipped when no pricers", () => {
         args: [wbtcUSDC, borrower.address],
       });
 
-      // Position should be cleared despite no profitability check
+      // Position should be cleared despite no gas-vs-profit check
       expect(positionPostLiquidation[0]).toBe(0n);
       expect(positionPostLiquidation[1]).toBe(0n);
       expect(positionPostLiquidation[2]).toBe(0n);

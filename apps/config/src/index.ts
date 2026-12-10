@@ -6,6 +6,16 @@ import type { ChainConfig, DataProviderName, LiquidityVenueName, PricerName } fr
 
 dotenv.config();
 
+/**
+ * Dry run: the bot simulates liquidations and logs what it would do, but never sends a
+ * transaction. Enabled with `DRY_RUN=true` (or `1`) in the environment / `.env`.
+ * Read at call time so it works regardless of when dotenv loaded.
+ */
+export function isDryRun(): boolean {
+  const value = process.env.DRY_RUN?.trim().toLowerCase();
+  return value === "true" || value === "1";
+}
+
 export function chainConfig(chainId: number): ChainConfig {
   const config = chainConfigs[chainId];
   if (!config) {
@@ -67,6 +77,7 @@ export * from "./pricers";
 export {
   POSITION_LIQUIDATION_COOLDOWN_PERIOD,
   POSITION_LIQUIDATION_COOLDOWN_ENABLED,
+  POSITION_LIQUIDATION_RETRY_PERIOD,
   MARKETS_FETCHING_COOLDOWN_PERIOD,
   ALWAYS_REALIZE_BAD_DEBT,
 } from "./config";

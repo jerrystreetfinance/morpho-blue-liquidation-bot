@@ -25,3 +25,6 @@ yarn-error.log*
 # Tools
 .claude/settings.local.json
 .dockerignore
+# Output of pnpm rank:markets
+market-ranking.csv
+market-ranking.json

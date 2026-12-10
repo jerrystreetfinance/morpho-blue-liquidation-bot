@@ -2,7 +2,9 @@ import {
   MARKETS_FETCHING_COOLDOWN_PERIOD,
   POSITION_LIQUIDATION_COOLDOWN_ENABLED,
   POSITION_LIQUIDATION_COOLDOWN_PERIOD,
+  POSITION_LIQUIDATION_RETRY_PERIOD,
   ALWAYS_REALIZE_BAD_DEBT,
+  isDryRun,
   type ChainConfig,
 } from "@morpho-blue-liquidation-bot/config";
 import type { DataProvider } from "@morpho-blue-liquidation-bot/data-providers";
@@ -55,6 +57,20 @@ export const launchBot = (config: ChainConfig, dataProvider: DataProvider) => {
   if (POSITION_LIQUIDATION_COOLDOWN_ENABLED) {
     positionLiquidationCooldownMechanism = new PositionLiquidationCooldownMechanism(
       POSITION_LIQUIDATION_COOLDOWN_PERIOD,
+      POSITION_LIQUIDATION_RETRY_PERIOD,
+    );
+  }
+
+  const dryRun = isDryRun();
+  if (dryRun) {
+    console.warn(
+      `${logTag}🧪 DRY RUN enabled: liquidations are simulated and logged, no transaction will be sent.`,
+    );
+  }
+
+  if (pricers === undefined || pricers.length === 0) {
+    console.warn(
+      `${logTag}⚠️ No pricers configured: gas cost is NOT compared to profit. Only liquidations with a positive loan-token profit are executed.`,
     );
   }
 
@@ -78,6 +94,7 @@ export const launchBot = (config: ChainConfig, dataProvider: DataProvider) => {
     positionLiquidationCooldownMechanism,
     flashbotAccount,
     alwaysRealizeBadDebt: ALWAYS_REALIZE_BAD_DEBT,
+    dryRun,
   };
 
   const bot = new LiquidationBot(inputs);
@@ -97,10 +114,7 @@ export const launchBot = (config: ChainConfig, dataProvider: DataProvider) => {
       },
       onError: (error) => {
         const retryDelay = config.watchBlocksRetryDelayMs ?? 5_000;
-        console.error(
-          `${logTag} watchBlocks error, restarting watcher in ${retryDelay}ms:`,
-          error,
-        );
+        console.error(`${logTag} watchBlocks error, restarting watcher in ${retryDelay}ms:`, error);
         setTimeout(startWatching, retryDelay);
       },
     });

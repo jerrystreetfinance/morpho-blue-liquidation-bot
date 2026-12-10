@@ -17,7 +17,9 @@
     "build:pricers": "pnpm --filter @morpho-blue-liquidation-bot/pricers build",
     "deploy:executor": "pnpm build && tsx apps/client/src/deployExecutor.ts",
     "liquidate": "pnpm build && tsx apps/client/src/script.ts --env-file=.env",
-    "skim": "pnpm build && tsx apps/client/src/skim.ts --env-file=.env"
+    "liquidate:dry": "pnpm build && DRY_RUN=true tsx apps/client/src/script.ts --env-file=.env",
+    "skim": "pnpm build && tsx apps/client/src/skim.ts --env-file=.env",
+    "rank:markets": "pnpm build:config && tsx apps/client/src/rankMarkets.ts"
   },
   "lint-staged": {
     "*.ts": [

@@ -54,6 +54,8 @@ export interface LiquidationBotInputs {
   dataProvider: DataProvider;
   liquidityVenues: LiquidityVenue[];
   alwaysRealizeBadDebt: boolean;
+  /** Simulate and log only: never send a transaction. */
+  dryRun?: boolean;
   pricers?: Pricer[];
   positionLiquidationCooldownMechanism?: PositionLiquidationCooldownMechanism;
   marketsFetchingCooldownMechanism: MarketsFetchingCooldownMechanism;
@@ -78,6 +80,7 @@ export class LiquidationBot {
   private flashbotAccount?: LocalAccount;
   private coveredMarkets: Hex[];
   private alwaysRealizeBadDebt: boolean;
+  private dryRun: boolean;
 
   constructor(inputs: LiquidationBotInputs) {
     this.logTag = inputs.logTag;
@@ -97,6 +100,7 @@ export class LiquidationBot {
     this.flashbotAccount = inputs.flashbotAccount;
     this.coveredMarkets = [];
     this.alwaysRealizeBadDebt = inputs.alwaysRealizeBadDebt;
+    this.dryRun = inputs.dryRun ?? false;
   }
 
   async run() {
@@ -152,16 +156,24 @@ export class LiquidationBot {
     const calls = encoder.flush();
 
     try {
-      const success = await this.handleTx(encoder, calls, marketParams, badDebtPosition);
+      const outcome = await this.handleTx(
+        encoder,
+        calls,
+        marketParams,
+        badDebtPosition,
+        `${position.user} on ${MarketUtils.getMarketId(marketParams)}`,
+      );
 
-      if (success)
+      if (outcome === "executed") {
+        this.markSubmitted(MarketUtils.getMarketId(marketParams), position.user);
         console.log(
           `${this.logTag}Liquidated ${position.user} on ${MarketUtils.getMarketId(marketParams)}`,
         );
-      else
+      } else if (outcome === "skipped")
         console.log(
-          `${this.logTag}ℹ️ Skipped ${position.user} on ${MarketUtils.getMarketId(marketParams)} (not profitable)`,
+          `${this.logTag}ℹ️ Skipped ${position.user} on ${MarketUtils.getMarketId(marketParams)} (not profitable or failed simulation)`,
         );
+      // "dry-run" is already logged in handleTx
     } catch (error) {
       console.error(
         `${this.logTag}Failed to liquidate ${position.user} on ${MarketUtils.getMarketId(marketParams)}`,
@@ -199,16 +211,24 @@ export class LiquidationBot {
     const calls = encoder.flush();
 
     try {
-      const success = await this.handleTx(encoder, calls, marketParams, false);
+      const outcome = await this.handleTx(
+        encoder,
+        calls,
+        marketParams,
+        false,
+        `${position.user} on ${MarketUtils.getMarketId(marketParams)} (pre-liquidation)`,
+      );
 
-      if (success)
+      if (outcome === "executed") {
+        this.markSubmitted(MarketUtils.getMarketId(marketParams), position.user);
         console.log(
           `${this.logTag}Pre-liquidated ${position.user} on ${MarketUtils.getMarketId(marketParams)}`,
         );
-      else
+      } else if (outcome === "skipped")
         console.log(
-          `${this.logTag}ℹ️ Skipped ${position.user} on ${MarketUtils.getMarketId(marketParams)} (not profitable)`,
+          `${this.logTag}ℹ️ Skipped ${position.user} on ${MarketUtils.getMarketId(marketParams)} (not profitable or failed simulation)`,
         );
+      // "dry-run" is already logged in handleTx
     } catch (error) {
       console.error(
         `${this.logTag}Failed to pre-liquidate ${position.user} on ${MarketUtils.getMarketId(marketParams)}`,
@@ -222,7 +242,8 @@ export class LiquidationBot {
     calls: Hex[],
     marketParams: IMarketParams,
     badDebtPosition: boolean,
-  ) {
+    label: string,
+  ): Promise<"executed" | "dry-run" | "skipped"> {
     const functionData = {
       abi: executorAbi,
       functionName: "exec_606BaXt",
@@ -237,14 +258,16 @@ export class LiquidationBot {
             to: marketParams.loanToken,
             abi: erc20Abi,
             functionName: "balanceOf",
-            args: [this.client.account.address],
+            // Profit is skimmed to the treasury, so that is the balance to measure.
+            args: [this.treasuryAddress],
           },
           { to: encoder.address, ...functionData },
           {
             to: marketParams.loanToken,
             abi: erc20Abi,
             functionName: "balanceOf",
-            args: [this.client.account.address],
+            // Profit is skimmed to the treasury, so that is the balance to measure.
+            args: [this.treasuryAddress],
           },
         ],
       }),
@@ -253,7 +276,7 @@ export class LiquidationBot {
 
     if (results[1].status !== "success") {
       console.warn(`${this.logTag}Transaction failed in simulation: ${results[1].error}`);
-      return;
+      return "skipped";
     }
 
     if (
@@ -270,7 +293,23 @@ export class LiquidationBot {
         badDebtPosition,
       ))
     )
-      return false;
+      return "skipped";
+
+    // DRY RUN: the simulation succeeded and the profit check passed, but nothing is sent.
+
+    if (this.dryRun) {
+      const profit =
+        results[0].result !== undefined && results[2].result !== undefined
+          ? results[2].result - results[0].result
+          : undefined;
+
+      console.log(
+        `${this.logTag}🧪 [DRY RUN] Would liquidate ${label}: simulated profit ${
+          profit === undefined ? "unknown" : `${profit} (raw units of ${marketParams.loanToken})`
+        }, gas used ${results[1].gasUsed}, gas price ${gasPrice}. No transaction sent.`,
+      );
+      return "dry-run";
+    }
 
     // TX EXECUTION
 
@@ -287,12 +326,11 @@ export class LiquidationBot {
         (await getBlockNumber(this.client)) + 1n,
         this.flashbotAccount,
       );
-      return true;
     } else {
       await writeContract(this.client, { address: encoder.address, ...functionData });
     }
 
-    return true;
+    return "executed";
   }
 
   private async convertCollateralToLoan(
@@ -356,14 +394,17 @@ export class LiquidationBot {
     badDebtPosition: boolean,
   ) {
     if (this.alwaysRealizeBadDebt && badDebtPosition) return true;
-    if (this.pricers === undefined || this.pricers.length === 0) return true;
 
     if (loanAssetBalance.beforeTx === undefined || loanAssetBalance.afterTx === undefined)
       return false;
 
     const loanAssetProfit = loanAssetBalance.afterTx - loanAssetBalance.beforeTx;
 
+    // Never execute a liquidation that does not leave a positive loan-token profit, even when no
+    // pricers are configured (without pricers gas cannot be compared to profit, see launchBot).
     if (loanAssetProfit <= 0n) return false;
+
+    if (this.pricers === undefined || this.pricers.length === 0) return true;
 
     const [loanAssetProfitUsd, gasUsedUsd] = await Promise.all([
       this.price(loanAsset, loanAssetProfit, this.pricers),
@@ -394,6 +435,10 @@ export class LiquidationBot {
       return false;
     }
     return true;
+  }
+
+  private markSubmitted(marketId: Hex, account: Address) {
+    this.positionLiquidationCooldownMechanism?.markSubmitted(marketId, account);
   }
 
   private async fetchMarkets() {
